@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QFileDialog, QComboBox,
+    QProgressBar, QFrame, QGridLayout, QMessageBox, QTableWidget, QTableWidgetItem,
+    QHeaderView, QAbstractItemView)
+from engine import (find_ffmpeg, probe_video, extract_levels, fit_alignment,
+                    Subtitle, Cancelled, timestamp)
+
+STYLE = """
+QMainWindow, QWidget { background: #12171f; color: #e7ecf4; font-family: 'Segoe UI'; font-size: 13px; }
+QFrame#panel { background: #19212c; border: 1px solid #303d4e; border-radius: 12px; }
+QFrame#panel QLabel { background: transparent; }
+QLabel#title { font-size: 28px; font-weight: 700; }
+QLabel#muted { color: #a5b3c4; }
+QLabel#section { color: #dbe6f6; font-size: 15px; font-weight: 600; }
+QLabel#metric { color: #67e2cf; font-size: 24px; font-weight: 700; }
+QLineEdit, QComboBox { background: #111822; border: 1px solid #3a4a5f; border-radius: 7px; min-height: 20px; padding: 7px 10px; selection-background-color: #337c92; }
+QComboBox QAbstractItemView { background: #19212c; color: #e7ecf4; selection-background-color: #337c92; }
+QPushButton { background: #27384b; color: #e7ecf4; border: 1px solid #40556e; border-radius: 7px; min-height: 20px; padding: 7px 17px; font-weight: 600; }
+QPushButton:hover { background: #344e66; }
+QPushButton#primary { background: #69e1c9; color: #102b2d; border: 0; }
+QPushButton#primary:hover { background: #8eefdb; }
+QPushButton:disabled, QPushButton#primary:disabled { background: #242b35; color: #657487; border: 1px solid #303b47; }
+QProgressBar { background: #111822; border: 1px solid #354354; border-radius: 6px; text-align: center; height: 19px; }
+QProgressBar::chunk { background: #327b8f; border-radius: 5px; }
+QTableWidget { background: #121923; alternate-background-color: #192330; color: #e7ecf4; border: 1px solid #364458; border-radius: 7px; gridline-color: #303b47; }
+QHeaderView::section { background: #27374a; color: #d1deeb; border: none; padding: 7px; }
+QToolTip { background: #243449; color: #fff; padding: 5px; }
+"""
+
+class Worker(QThread):
+    progress = Signal(float, str)
+    completed = Signal(object)
+    failed = Signal(str)
+    stopped = Signal()
+    def __init__(self, video, subtitle, track, duration, ffmpeg):
+        super().__init__()
+        self.args = (video, subtitle, track, duration, ffmpeg)
+        self.cancel = threading.Event()
+    def run(self):
+        try:
+            video, subtitle, track, duration, ffmpeg = self.args
+            sub = Subtitle.load(subtitle)
+            levels = extract_levels(video,track,duration,ffmpeg,self.progress.emit,self.cancel)
+            self.progress.emit(.85,"Altyazı zamanlaması hesaplanıyor…")
+            result = fit_alignment(levels,sub,cancel=self.cancel)
+            if self.cancel.is_set(): raise Cancelled()
+            self.progress.emit(1.0,"Tamamlandı")
+            self.completed.emit(result)
+        except Cancelled: self.stopped.emit()
+        except Exception as ex: self.failed.emit(str(ex))
+
+def label(txt, name=None):
+    l=QLabel(txt)
+    if name: l.setObjectName(name)
+    return l
+
+def panel():
+    f=QFrame(); f.setObjectName("panel")
+    v=QVBoxLayout(f); v.setContentsMargins(20,16,20,16); v.setSpacing(11)
+    return f,v
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Subtitle Sync")
+        self.resize(960,760)
+        self.setMinimumSize(760,680)
+        self.setAcceptDrops(True)
+        self.video=None; self.subtitle=None; self.tracks=[]; self.duration=0
+        self.result=None; self.worker=None
+        self.ffmpeg,self.ffprobe=find_ffmpeg()
+        root=QWidget(); self.setCentralWidget(root)
+        layout=QVBoxLayout(root); layout.setContentsMargins(26,22,26,22); layout.setSpacing(15)
+        layout.addWidget(label("Subtitle Sync","title"))
+        layout.addWidget(label("Video sesine göre SRT altyazı zamanlamasını otomatik düzelt.","muted"))
+        f,v=panel(); layout.addWidget(f)
+        v.addWidget(label("Dosyalar","section"))
+        grid=QGridLayout(); grid.setVerticalSpacing(9); grid.setHorizontalSpacing(10); v.addLayout(grid)
+        self.video_edit=QLineEdit(); self.video_edit.setReadOnly(True); self.video_edit.setPlaceholderText("Video dosyası seçin veya pencereye bırakın")
+        self.video_btn=QPushButton("Video seç"); self.video_btn.clicked.connect(self.pick_video)
+        self.sub_edit=QLineEdit(); self.sub_edit.setReadOnly(True); self.sub_edit.setPlaceholderText("Senkronu bozuk .srt dosyası")
+        self.sub_btn=QPushButton("SRT seç"); self.sub_btn.clicked.connect(self.pick_sub)
+        self.track_combo=QComboBox(); self.track_combo.setPlaceholderText("Önce video seçin")
+        grid.addWidget(label("Video"),0,0); grid.addWidget(self.video_edit,0,1); grid.addWidget(self.video_btn,0,2)
+        grid.addWidget(label("Altyazı"),1,0); grid.addWidget(self.sub_edit,1,1); grid.addWidget(self.sub_btn,1,2)
+        grid.addWidget(label("Ses kanalı"),2,0); grid.addWidget(self.track_combo,2,1,1,2)
+        grid.setColumnStretch(1,1)
+        self.video_info=label("","muted"); v.addWidget(self.video_info)
+        controls=QHBoxLayout(); self.start_btn=QPushButton("Otomatik senkronla"); self.start_btn.setObjectName("primary"); self.start_btn.clicked.connect(self.start); self.start_btn.setEnabled(False)
+        self.cancel_btn=QPushButton("İptal"); self.cancel_btn.setEnabled(False); self.cancel_btn.clicked.connect(self.cancel)
+        controls.addWidget(self.start_btn,1); controls.addWidget(self.cancel_btn); v.addLayout(controls)
+        self.progress=QProgressBar(); self.progress.setRange(0,100); self.progress.setValue(0); v.addWidget(self.progress)
+        self.status=label("Hazır","muted"); self.status.setWordWrap(True); v.addWidget(self.status)
+        f2,v2=panel(); layout.addWidget(f2,1)
+        v2.addWidget(label("Senkronizasyon sonucu","section"))
+        metrics=QGridLayout(); metrics.setHorizontalSpacing(28); v2.addLayout(metrics)
+        self.delay=label("—","metric"); self.drift=label("—","metric"); self.match=label("—","metric")
+        for i,(title,value) in enumerate([("Başlangıç kayması",self.delay),("Saat başına ek kayma",self.drift),("Bölümler arası sapma",self.match)]):
+            metrics.addWidget(label(title,"muted"),0,i); metrics.addWidget(value,1,i)
+        self.table=QTableWidget(0,3); self.table.setHorizontalHeaderLabels(["Altyazı","Eski başlangıç","Yeni başlangıç"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setVisible(False); self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        v2.addWidget(self.table,1)
+        self.quality=label("Analiz tamamlandığında zaman damgaları burada görünür.","muted"); self.quality.setWordWrap(True); v2.addWidget(self.quality)
+        self.save_btn=QPushButton("Senkronlanmış SRT'yi kaydet"); self.save_btn.setObjectName("primary"); self.save_btn.setEnabled(False); self.save_btn.clicked.connect(self.save); v2.addWidget(self.save_btn)
+
+    def pick_video(self):
+        path,_=QFileDialog.getOpenFileName(self,"Video seç",str(self.video.parent if self.video else Path.home()),"Video (*.mkv *.mp4 *.avi *.mov *.m4v *.ts *.m2ts *.webm);;Tüm dosyalar (*)")
+        if path: self.set_video(path)
+
+    def set_video(self,path):
+        try: duration,tracks=probe_video(path,self.ffprobe)
+        except Exception as e: QMessageBox.warning(self,"Video açılamadı",str(e)); return
+        self.video=Path(path); self.duration=duration; self.tracks=tracks
+        self.video_edit.setText(str(self.video)); self.video_edit.setToolTip(str(self.video))
+        self.track_combo.clear()
+        for track in tracks: self.track_combo.addItem(track.label)
+        original=next((i for i,t in enumerate(tracks) if any(w in t.title.lower() for w in ("original","orijinal","original audio"))),None)
+        default=next((i for i,t in enumerate(tracks) if t.default),0)
+        self.track_combo.setCurrentIndex(original if original is not None else default)
+        self.video_info.setText(f"Süre: {timestamp(duration).split(',')[0]} · {len(tracks)} ses kanalı")
+        self.reset_result()
+
+    def pick_sub(self):
+        path,_=QFileDialog.getOpenFileName(self,"Altyazı seç",str(self.video.parent if self.video else Path.home()),"SubRip (*.srt)")
+        if path: self.set_sub(path)
+
+    def set_sub(self,path):
+        try: Subtitle.load(path)
+        except Exception as e: QMessageBox.warning(self,"Altyazı açılamadı",str(e)); return
+        self.subtitle=Path(path); self.sub_edit.setText(str(self.subtitle)); self.sub_edit.setToolTip(str(self.subtitle))
+        self.reset_result()
+
+    def reset_result(self):
+        self.result=None; self.save_btn.setEnabled(False); self.table.setRowCount(0)
+        for l in (self.delay,self.drift,self.match): l.setText("—")
+        self.quality.setText("Analiz tamamlandığında zaman damgaları burada görünür.")
+        self.progress.setValue(0); self.status.setText("Hazır")
+        self.start_btn.setEnabled(bool(self.video and self.subtitle))
+
+    def busy(self, state):
+        for w in (self.video_btn,self.sub_btn,self.track_combo): w.setEnabled(not state)
+        self.start_btn.setEnabled(not state and bool(self.video and self.subtitle))
+        self.cancel_btn.setEnabled(state)
+
+    def start(self):
+        self.reset_result(); self.busy(True)
+        self.worker=Worker(self.video,self.subtitle,self.tracks[self.track_combo.currentIndex()],self.duration,self.ffmpeg)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.completed.connect(self.done)
+        self.worker.failed.connect(self.error)
+        self.worker.stopped.connect(self.stopped)
+        self.worker.start()
+
+    def on_progress(self,value,msg):
+        self.progress.setValue(round(value*100)); self.status.setText(msg)
+
+    def cancel(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel.set(); self.cancel_btn.setEnabled(False); self.status.setText("İptal ediliyor…")
+
+    def stopped(self): self.busy(False); self.status.setText("İptal edildi")
+
+    def error(self,msg):
+        self.busy(False); self.status.setText("Analiz başarısız")
+        QMessageBox.warning(self,"Senkronizasyon hatası",msg)
+
+    def done(self,r):
+        self.result=r; self.busy(False)
+        self.delay.setText(f"{r.offset:+.2f} sn")
+        self.drift.setText(f"{(r.rate-1)*3600:+.2f} sn")
+        self.match.setText(f"{r.residual*1000:.0f} ms" if r.residual==r.residual else "—")
+        reliable=len(r.blocks)>=3 and r.score>=.10 and r.residual==r.residual and r.residual<.8
+        self.quality.setText(("Tutarlı eşleşme bulundu." if reliable else "Eşleşme zayıf; kaydetmeden önce sonucu oynatıcıda kontrol edin.") + f" · {len(r.blocks)} bölüm · eşleşme skoru: {r.score:.3f}")
+        count=len(r.subtitle.starts); indices=sorted(set([0,count//4,count//2,3*count//4,count-1]))
+        self.table.setRowCount(len(indices))
+        for row,i in enumerate(indices):
+            t=r.subtitle.starts[i]
+            for col,val in enumerate([str(i+1),timestamp(t),timestamp(t*r.rate+r.offset)]): self.table.setItem(row,col,QTableWidgetItem(val))
+        self.save_btn.setEnabled(True)
+
+    def save(self):
+        if not self.result: return
+        default=self.video.parent/(self.video.stem+".synced.srt")
+        path,_=QFileDialog.getSaveFileName(self,"Düzeltilmiş altyazıyı kaydet",str(default),"SubRip (*.srt)")
+        if not path: return
+        try:
+            self.result.subtitle.write(Path(path),self.result.rate,self.result.offset)
+            self.status.setText("Kaydedildi: "+str(path))
+        except Exception as e: QMessageBox.warning(self,"Kaydetme hatası",str(e))
+
+    def dragEnterEvent(self,event):
+        if not (self.worker and self.worker.isRunning()) and event.mimeData().hasUrls(): event.acceptProposedAction()
+    def dropEvent(self,event):
+        for url in event.mimeData().urls():
+            p=Path(url.toLocalFile())
+            if p.suffix.lower()==".srt": self.set_sub(p)
+            elif p.is_file(): self.set_video(p)
+        event.acceptProposedAction()
+
+    def closeEvent(self,event):
+        if self.worker and self.worker.isRunning():
+            self.cancel(); self.worker.wait()
+        event.accept()
+
+def main():
+    app=QApplication(sys.argv); app.setStyle("Fusion"); app.setStyleSheet(STYLE)
+    try: window=MainWindow()
+    except Exception as e:
+        QMessageBox.critical(None,"Başlatma hatası",str(e)); return 1
+    window.show(); return app.exec()
+
+if __name__=="__main__": sys.exit(main())
+
+
