@@ -1,38 +1,38 @@
-﻿# SubtitleSync — Yapılacaklar
+# SubtitleSync Roadmap
 
-## Şu an
+## Current status
 
-Uygulama, tek düzeltmeyle açıklanamayan güçlü zamanlama sıçramalarında **Olası kurgu farkı** uyarısı gösteriyor. Yeni kontrol yerel kesitlerdeki 6 yapay kesmenin 3'ünü buldu. Kesintisiz 3 yerel kontrolde uyarı vermedi.
+The app shows a **Possible cut mismatch** warning when a large timing jump cannot be explained by a single adjustment. The check detected 3 of 6 simulated cuts in local film clips and raised no warnings on the 3 uncut controls.
 
-Kesmenin iki yanına ayrı düzeltme uygulayan prototip benchmark'ta kalıyor.
+The prototype that applies separate adjustments on either side of a cut is available in the benchmark.
 
-| Deney | Sonuç |
+| Piecewise alignment experiment | Result |
 | --- | --- |
-| 10 sentetik sahne kesmesi | 10/10 tespit. Kesme sonrası ortalama hata 22,08 sn → 17,6 ms. |
-| 90 sentetik kesintisiz örnek | Yanlış kesme yok. Zamanlama hataları referansla aynı. |
-| Üç filmden 8'er dakikalık yerel kesitler | 24 ve 36 sn'lik toplam 6 kesmenin hiçbiri algılanmadı. Üç kesintisiz kontrolde yanlış tespit yok. |
+| 10 synthetic scene deletions | All 10 detected. Mean error after the cut fell from 22.08 s to 17.6 ms. |
+| 90 continuous synthetic samples | No false detections. Timing errors matched the baseline. |
+| Three 8-minute film clips | The prototype missed all 6 simulated deletions of 24 or 36 s. No false detections on the 3 uncut controls. |
 
-Yerel deneyde Enough Said, St. Vincent ve Graduation kullanıldı. Kesme, gerçek sesten çıkarılan 100 ms RMS dizisine uygulandı. Yerel SRT'ler zamanlama referansı olarak kullanıldı.
+The local test used Enough Said, St. Vincent, and Graduation. Cuts were applied to 100 ms RMS features extracted from the audio. The local SRT files supplied the reference timestamps.
 
-## Sıradaki işler
+## Next steps
 
-- [ ] Yerel kesitlerde kaçan kurgu farkı uyarılarını incele. Pencere boyutunu ve her iki tarafta gereken eşleşme sayısını değerlendir.
-- [ ] Yeni denemeyi aynı 6 yerel kesme ve 90 kesintisiz sentetik örnekte karşılaştır. Kesmenin iki tarafında MAE/P95, yanlış tespit ve çalışma süresini ölç.
-- [ ] Yerel sonuçlar iyileşirse önizlemede kesilen sahneye denk gelen satırları işaretle. Bu satırları otomatik silmeden, sıralamayı ve süreleri koruyarak dışa aktarmayı doğrula.
+- [ ] Investigate missed cut warnings on local clips. Evaluate the window size and how many reliable matches are needed on each side.
+- [ ] Compare the updated method on the same 6 local cuts and 90 continuous synthetic samples. Measure MAE and P95 on both sides of the cut, false detections, and runtime.
+- [ ] If local results improve, flag cues affected by the cut in the preview. Verify that export preserves cue order and duration and leaves affected cues available for review.
 
-## Tamamlananlar
+## Completed
 
-- [x] v1.0.0 yayımlandı. Otomatik RMS senkronu, FPS ve drift düzeltmesi, Türkçe önizleme, iptal ve UTF-8 SRT dışa aktarma hazır. Windows başlatıcısı mevcut Python ortamını kullanıyor.
-- [x] v1.0.0 RMS referansı sabitlendi. Dokuz sentetik senaryo, 10 tohum ve tekrar edilebilir hata/süre ölçümü hazır.
-- [x] Silero VAD yerel kesitlerde karşılaştırıldı. Sonuçlar tutarlı kazanım göstermediği için RMS varsayılan kaldı.
-- [x] Tek kesmeli sentetik senaryo, parçalı RMS prototipi ve iki regresyon testi eklendi. İlk yerel deneme tamamlandı.
+- [x] Released v1.0.0 with automatic RMS synchronization, FPS and drift correction, preview, cancellation, and UTF-8 SRT export. The Windows launcher uses an existing Python environment.
+- [x] Established the v1.0.0 RMS baseline with 9 synthetic scenarios, 10 seeds, and repeatable accuracy and runtime measurements.
+- [x] Compared Silero VAD on local clips. RMS remains the default after the comparison showed inconsistent gains.
+- [x] Added the synthetic single-cut benchmark, the piecewise RMS prototype, and regression tests. Completed the first local trial.
 
-## Daha sonra
+## Backlog
 
-- [ ] Ses kanalı ve karışımını doğrula. Gürültü, müzik ve seyrek diyalogda normalizasyonu ve yerel eşleşme güvenini iyileştir.
-- [ ] Farklı dillerde ve türlerde, elle doğrulanmış altyazı zamanlarıyla ölçümü genişlet.
-- [ ] Sahne ekleme ve birden çok kesmeyi değerlendir. Gerekirse sınırlı DTW dene.
-- [ ] Bağımsız Windows paketi, temiz ortam testi, FFmpeg hata mesajı, sürüm bilgisi ve ikon.
-- [ ] Manuel offset/drift ayarı ve sonuç grafiği. GitHub Actions, sürüm yayımlama ve lisans seçimi.
+- [ ] Verify audio channel selection and mixing. Improve normalization and match confidence with noise, music, and sparse dialogue.
+- [ ] Expand testing across languages and genres with manually verified subtitle timings.
+- [ ] Evaluate scene insertions and multiple cuts. Try constrained DTW if needed.
+- [ ] Build a standalone Windows package, test it on a clean system, and add a version label and icon.
+- [ ] Add manual offset and drift controls and a results chart. Evaluate GitHub Actions and release automation, and select a license.
 
-Sentetik RMS referansı için `python benchmark_engine.py`, kesme karşılaştırması için `python benchmark_engine.py --scene-cut`, otomatik testler için `python -m unittest -v`.
+Run the synthetic baseline with `python benchmark_engine.py`, the scene-cut comparison with `python benchmark_engine.py --scene-cut`, and the tests with `python -m unittest -v`.

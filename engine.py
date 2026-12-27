@@ -46,19 +46,19 @@ class Subtitle:
             try:
                 text = raw.decode(enc); break
             except UnicodeDecodeError: pass
-        else: raise ValueError(f"Metin kodlaması okunamadı: {path.name}")
+        else: raise ValueError(f"Could not decode {path.name}.")
         matches = list(STAMP.finditer(text))
         if len(matches) < 3:
-            raise ValueError(f"Geçerli SRT zaman damgası bulunamadı: {path.name}")
+            raise ValueError(f"Could not find valid SRT timestamps in {path.name}.")
         starts = np.array([seconds(m[1]) for m in matches])
         ends = np.array([seconds(m[3]) for m in matches])
         if np.any(ends <= starts):
-            raise ValueError(f"Geçersiz altyazı aralığı: {path.name}")
+            raise ValueError(f"Invalid subtitle time range in {path.name}.")
         return cls(path, text, enc, starts, ends)
 
     def write(self, target: Path, rate: float, offset: float):
         if target.resolve() == self.path.resolve():
-            raise ValueError("Orijinal altyazının üzerine yazılamaz.")
+            raise ValueError("The source subtitle cannot be overwritten.")
         def convert(m):
             a = seconds(m[1])*rate+offset
             b = seconds(m[3])*rate+offset
@@ -74,7 +74,7 @@ class Track:
     default: bool
     @property
     def label(self):
-        return f"{self.index} · {self.language or 'und'} · {self.title or 'Ses'} · {self.channels} kanal"
+        return f"{self.index} · {self.language or 'und'} · {self.title or 'Audio'} · {self.channels} {'channel' if self.channels == 1 else 'channels'}"
 
 @dataclass
 class Result:
@@ -93,7 +93,7 @@ def find_ffmpeg() -> tuple[str, str]:
             if probe.is_file(): return str(item), str(probe)
             probe_path = shutil.which("ffprobe")
             if probe_path: return str(item), probe_path
-    raise FileNotFoundError("FFmpeg ve FFprobe bulunamadı. PATH veya FFMPEG_PATH ayarını kontrol edin.")
+    raise FileNotFoundError("Could not find FFmpeg and FFprobe. Check PATH or FFMPEG_PATH.")
 
 def probe_video(path, ffprobe):
     cmd = [ffprobe, "-v","error","-show_streams","-show_format","-of","json",str(path)]
@@ -106,7 +106,7 @@ def probe_video(path, ffprobe):
         tags = stream.get("tags", {})
         tracks.append(Track(stream["index"],tags.get("language",""),tags.get("title",""),
                             stream.get("channels",1),bool(stream.get("disposition",{}).get("default",0))))
-    if not tracks: raise ValueError("Videoda ses kanalı bulunamadı.")
+    if not tracks: raise ValueError("The video has no audio tracks.")
     return duration, tracks
 
 def extract_levels(path, track, duration, ffmpeg, progress=lambda *_: None, cancel=None):
@@ -125,9 +125,9 @@ def extract_levels(path, track, duration, ffmpeg, progress=lambda *_: None, canc
             if len(pcm)%800: pcm = np.pad(pcm,(0,800-len(pcm)%800))
             rms = np.sqrt(np.mean(pcm.reshape(-1,800)**2,axis=1))
             levels.append(20*np.log10(np.maximum(rms,1e-5)))
-            progress(min(.79, sum(len(x) for x in levels)*STEP/max(duration,1)*.8),"Ses analizi")
-        if proc.wait() != 0: raise RuntimeError("FFmpeg ses kanalını okuyamadı.")
-        if not levels: raise RuntimeError("Ses verisi boş.")
+            progress(min(.79, sum(len(x) for x in levels)*STEP/max(duration,1)*.8),"Analyzing audio…")
+        if proc.wait() != 0: raise RuntimeError("FFmpeg could not read the audio track.")
+        if not levels: raise RuntimeError("The audio track contains no samples.")
         return np.concatenate(levels)
     finally:
         if proc.poll() is None: proc.kill(); proc.wait()
@@ -162,7 +162,7 @@ def broad_search(x, sub, max_offset=180):
         idx = int(np.argmax(c)); score = c[idx]/(np.linalg.norm(y)*np.linalg.norm(x)+1e-9)
         guess=(float(score),float(rate),float(l[idx]*STEP))
         if best is None or guess[0]>best[0]: best=guess
-    if best is None: raise ValueError("Eşleşme hesaplanamadı.")
+    if best is None: raise ValueError("Could not calculate a match.")
     return best
 
 def fit_alignment(levels, sub, max_offset=180, cancel=None):

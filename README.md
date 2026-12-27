@@ -38,13 +38,12 @@ still required. The launcher source is Launcher.cs.
 ## Usage
 
 Select the video and a single SRT file, choose the original audio track,
-then click **Otomatik senkronla** (automatically synchronize). Review the
+then click **Auto-sync**. Review the
 estimated offset and drift, then save the new SRT. The app saves beside the
 video using its filename with the `.srt` extension. If the source subtitle is
-already at that path, rename or move the source and select it again. The GUI
-is in Turkish.
+already at that path, rename or move the source and select it again.
 
-**Olası kurgu farkı** appears when the app finds evidence that the video and
+**Possible cut mismatch** appears when the app finds evidence that the video and
 subtitle may come from different cuts. Review the indicated time range and
 check that the subtitle matches your video edition before saving.
 

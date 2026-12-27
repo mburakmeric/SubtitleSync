@@ -30,15 +30,15 @@ class Scenario:
 
 
 SCENARIOS = (
-    Scenario("Sabit gecikme", 12.35),
+    Scenario("Constant offset", 12.35),
     Scenario("FPS 24 → 25", -8.4, 24 / 25),
     Scenario("FPS 25 → 24", 7.2, 25 / 24),
-    Scenario("Küçük doğrusal drift", -3.7, 1.00035),
-    Scenario("Büyük doğrusal drift", 5.3, 0.996),
-    Scenario("Gürültü", -11.25, noisy=True),
-    Scenario("Eksik altyazı", 8.65, missing=True),
-    Scenario("Müzik baskınlığı", 9.35, music=True),
-    Scenario("Seyrek diyalog", -5.8, 1.00035, sparse=True),
+    Scenario("Small linear drift", -3.7, 1.00035),
+    Scenario("Large linear drift", 5.3, 0.996),
+    Scenario("Noise", -11.25, noisy=True),
+    Scenario("Missing subtitles", 8.65, missing=True),
+    Scenario("Dominant music", 9.35, music=True),
+    Scenario("Sparse dialogue", -5.8, 1.00035, sparse=True),
 )
 
 
@@ -106,7 +106,7 @@ class CutCase:
 
 
 def make_cut_case(seed):
-    levels, sub, observed, truth = make_case(Scenario("Tek sahne çıkarma", 12.35), seed)
+    levels, sub, observed, truth = make_case(Scenario("Single scene deletion", 12.35), seed)
     # Snap both edges to RMS frames in gaps between cues near the middle.
     gap_midpoints = (truth[:-1, 1] + truth[1:, 0]) / 2
     first = round(gap_midpoints[131 + seed % 9] / FRAME_SECONDS)
@@ -173,15 +173,15 @@ def benchmark(scenario, repeats, align=fit_alignment):
     cut_cell = f" | {cuts}" if align is not fit_alignment else ""
     return (
         f"| {scenario.name} | {accuracy_cells} | {failures}/{total} "
-        f"(%{100 * failures / total:.0f}) | {missing_results} | "
+        f"({100 * failures / total:.0f}%) | {missing_results} | "
         f"{np.median(runtimes) * 1000:.2f}{cut_cell} |"
     )
 
 
 def benchmark_cuts(repeats, fit_scene_cut):
-    print("| Yöntem | Önce MAE / P95 (ms) | Sonra MAE / P95 (ms) | Başarısız | Kesme tespiti | Kesme konumu / süresi MAE (ms) | Medyan süre (ms) |")
+    print("| Method | Before MAE / P95 (ms) | After MAE / P95 (ms) | Failures | Cuts detected | Splice / duration MAE (ms) | Median runtime (ms) |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for name, align in (("RMS", fit_alignment), ("Parçalı RMS", fit_scene_cut)):
+    for name, align in (("RMS", fit_alignment), ("Piecewise RMS", fit_scene_cut)):
         before_errors, after_errors, splice_errors, duration_errors, runtimes = [], [], [], [], []
         failures = 0
         for seed in SEEDS:
@@ -225,7 +225,7 @@ def main():
     fit_alignment(levels, sub)
     print(f"Python {platform.python_version()}, NumPy {np.__version__}, SciPy {scipy.__version__}, {platform.platform()}")
     print(f"Seeds {SEEDS.start}–{SEEDS.stop - 1}, {args.repeats} runs per seed.\n")
-    print("| Senaryo | Başlangıç MAE (ms) | Bitiş MAE (ms) | MAE (ms) | RMSE (ms) | P95 (ms) | Başarısız | Sonuç yok | Medyan süre (ms) |")
+    print("| Scenario | Start MAE (ms) | End MAE (ms) | MAE (ms) | RMSE (ms) | P95 (ms) | Failures | No result | Median runtime (ms) |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for scenario in SCENARIOS:
         print(benchmark(scenario, args.repeats))
@@ -233,12 +233,12 @@ def main():
         from scene_cut import fit_scene_cut
 
         fit_scene_cut(levels, sub)
-        print("\nKesintisiz senaryolarda parçalı RMS\n")
-        print("| Senaryo | Başlangıç MAE (ms) | Bitiş MAE (ms) | MAE (ms) | RMSE (ms) | P95 (ms) | Başarısız | Sonuç yok | Medyan süre (ms) | Kesme tespiti |")
+        print("\nPiecewise RMS on continuous cases\n")
+        print("| Scenario | Start MAE (ms) | End MAE (ms) | MAE (ms) | RMSE (ms) | P95 (ms) | Failures | No result | Median runtime (ms) | Cuts detected |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for scenario in SCENARIOS:
             print(benchmark(scenario, args.repeats, fit_scene_cut))
-        print("\nTek sahne çıkarma\n")
+        print("\nSingle scene deletion\n")
         benchmark_cuts(args.repeats, fit_scene_cut)
 
 
