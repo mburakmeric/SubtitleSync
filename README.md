@@ -28,9 +28,9 @@ Run the application with:
 python app.py
 ```
 
-On Windows, Baslat.bat can also launch the app using the optional
+On Windows, double-click SubtitleSync.exe (the launcher) instead of running a batch file. The launcher uses the optional
 SUBTITLE_SYNC_ENV environment variable (a Conda environment directory),
-a default codex-dev Miniconda environment, or Python on PATH.
+a default codex-dev Miniconda environment, or Python on PATH. Keep the EXE beside app.py; the Python dependencies are still required. The launcher source is Launcher.cs.
 
 ## Usage
 
@@ -61,3 +61,4 @@ activity is sparse. Always preview uncertain matches.
 ## Version
 
 1.0.0 — initial release.
+
