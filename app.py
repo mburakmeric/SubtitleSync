@@ -207,11 +207,22 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Save:
             return
-        default=self.video.parent/(self.video.stem+".synced.srt")
-        path,_=QFileDialog.getSaveFileName(self,"Düzeltilmiş altyazıyı kaydet",str(default),"SubRip (*.srt)")
-        if not path: return
+        path = self.video.with_suffix(".srt")
         try:
-            self.result.subtitle.write(Path(path),self.result.rate,self.result.offset)
+            if path.resolve() in (self.result.subtitle.path.resolve(), self.video.resolve()):
+                QMessageBox.warning(
+                    self, "Kaynak dosya korunuyor",
+                    f"{path.name} kaynak dosya olarak kullanılıyor. Kaydetmek için kaynak altyazıyı "
+                    "yeniden adlandırıp veya başka bir klasöre taşıyıp tekrar seçin.",
+                )
+                return
+            if path.exists() and QMessageBox.question(
+                self, "Dosya zaten var", f"{path.name} dosyasının üzerine yazılsın mı?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            self.result.subtitle.write(path,self.result.rate,self.result.offset)
             self.status.setText("Kaydedildi: "+str(path))
         except Exception as e: QMessageBox.warning(self,"Kaydetme hatası",str(e))
 
