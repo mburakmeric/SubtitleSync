@@ -1,5 +1,33 @@
 # SubtitleSync Roadmap
 
+## Additional subtitle formats
+
+- [x] Read and export ASS and SSA while preserving styles and event fields. Scale timed effects and flag animated cues that cross a video boundary.
+- [x] Read and export WebVTT while preserving cue settings, styles, regions, and inline timestamps.
+- [x] Read and export VobSub as an IDX/SUB pair, preserving bitmap data and track metadata. Verify a round trip with MKVToolNix.
+- [x] Connect the formats to file selection, preview, and export beside the video. Verify regressions against SRT.
+
+## P0 — Prevent incorrect exports
+
+- [x] Detect silent or flat audio. Show **No usable audio**, suggest another track, and disable saving.
+- [x] Clear the result and disable Save when the audio track changes. Require a new analysis for the selected track.
+- [x] Report malformed SRT timestamps by cue number before analysis.
+- [x] Flag cues outside the video duration in the preview. Ask before trimming or omitting affected cues on export.
+
+## P1 — Review and adjust sync
+
+- [ ] Play short video previews with subtitle text at the start, middle, end, and around suspected cuts. Toggle original and adjusted timing.
+- [ ] Explain weak matches and highlight unreliable sections. Show when sparse dialogue leaves too little evidence to check for cuts.
+- [ ] Let users nudge timing in milliseconds or align two dialogue lines to correct drift. Preview changes and offer **Reset to auto-sync**.
+- [ ] When the source already occupies `<video>.srt`, offer to back it up with consent. Save beside the video using an atomic replacement and support restoring the original.
+
+## Performance
+
+- [ ] Cache RMS audio features by video file and audio track so subsequent subtitle analyses can skip FFmpeg extraction. Invalidate the cache when the source file or extraction settings change.
+- [ ] Start with short audio samples from several points in the video. Use the sampled result when the offset and drift agree across sections. Fall back to full analysis when evidence is weak or suggests a cut. Before enabling this path, benchmark runtime, timing error, and missed cut warnings against full analysis.
+
+On one 93-minute, 23.4 GiB film, FFmpeg extraction and RMS took 221.88 s, alignment took 0.09 s, cut detection took 0.51 s, and FFprobe took 0.04 s.
+
 ## Current status
 
 The app shows a **Possible cut mismatch** warning when a large timing jump cannot be explained by a single adjustment. The check detected 3 of 6 simulated cuts in local film clips and raised no warnings on the 3 uncut controls.
@@ -14,7 +42,7 @@ The prototype that applies separate adjustments on either side of a cut is avail
 
 The local test used Enough Said, St. Vincent, and Graduation. Cuts were applied to 100 ms RMS features extracted from the audio. The local SRT files supplied the reference timestamps.
 
-## Next steps
+## Cut detection follow-up
 
 - [ ] Investigate missed cut warnings on local clips. Evaluate the window size and how many reliable matches are needed on each side.
 - [ ] Compare the updated method on the same 6 local cuts and 90 continuous synthetic samples. Measure MAE and P95 on both sides of the cut, false detections, and runtime.
@@ -33,6 +61,7 @@ The local test used Enough Said, St. Vincent, and Graduation. Cuts were applied 
 - [ ] Expand testing across languages and genres with manually verified subtitle timings.
 - [ ] Evaluate scene insertions and multiple cuts. Try constrained DTW if needed.
 - [ ] Build a standalone Windows package, test it on a clean system, and add a version label and icon.
-- [ ] Add manual offset and drift controls and a results chart. Evaluate GitHub Actions and release automation, and select a license.
+- [ ] Plot timing offsets across the video to help locate drift and abrupt changes.
+- [ ] Evaluate GitHub Actions and release automation, and select a license.
 
 Run the synthetic baseline with `python benchmark_engine.py`, the scene-cut comparison with `python benchmark_engine.py --scene-cut`, and the tests with `python -m unittest -v`.

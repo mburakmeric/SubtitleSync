@@ -8,17 +8,27 @@ import subprocess
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 
 import numpy as np
 from scipy import signal, ndimage, optimize
 
 STEP = 0.1
 STAMP = re.compile(r"(?m)^(\d{2,}:\d{2}:\d{2}[,.]\d{3})(\s*-->\s*)(\d{2,}:\d{2}:\d{2}[,.]\d{3})")
+SRT_SEPARATOR = re.compile(r"(\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*)")
+SRT_HEADER = re.compile(
+    r"(?:[ \t]*\r?\n)*(?:[ \t]*(\d+)[ \t]*\r?\n)?[ \t]*"
+    r"(\d{2,}:[0-5]\d:[0-5]\d[,.]\d{3})([ \t]*-->[ \t]*)"
+    r"(\d{2,}:[0-5]\d:[0-5]\d[,.]\d{3})"
+    r"(?:[ \t]+[XY][12]:-?\d+)*[ \t]*(?=\r?\n|\Z)"
+)
 RATES = np.unique([1., 24/25, 25/24, 1000/1001, 1001/1000, (24/1.001)/25, 25/(24/1.001)])
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 class Cancelled(Exception):
+    pass
+
+class NoUsableAudio(ValueError):
     pass
 
 def seconds(t: str) -> float:
@@ -32,6 +42,7 @@ def timestamp(t: float) -> str:
 
 @dataclass
 class Subtitle:
+    precision: ClassVar[int] = 1000
     path: Path
     text: str
     encoding: str
@@ -47,23 +58,63 @@ class Subtitle:
                 text = raw.decode(enc); break
             except UnicodeDecodeError: pass
         else: raise ValueError(f"Could not decode {path.name}.")
-        matches = list(STAMP.finditer(text))
-        if len(matches) < 3:
-            raise ValueError(f"Could not find valid SRT timestamps in {path.name}.")
-        starts = np.array([seconds(m[1]) for m in matches])
-        ends = np.array([seconds(m[3]) for m in matches])
-        if np.any(ends <= starts):
-            raise ValueError(f"Invalid subtitle time range in {path.name}.")
-        return cls(path, text, enc, starts, ends)
+        starts, ends = [], []
+        for block in SRT_SEPARATOR.split(text)[::2]:
+            if not block.strip():
+                continue
+            first_line = block.lstrip().splitlines()[0].strip()
+            cue = first_line if first_line.isdecimal() else len(starts) + 1
+            header = SRT_HEADER.match(block)
+            if header is None:
+                raise ValueError(f"Invalid SRT timestamp at cue {cue} in {path.name}.")
+            start, end = seconds(header[2]), seconds(header[4])
+            if end <= start:
+                raise ValueError(f"End time must follow start time at cue {cue} in {path.name}.")
+            starts.append(start)
+            ends.append(end)
+        if len(starts) < 3:
+            raise ValueError(f"At least three subtitle cues are needed in {path.name}.")
+        return cls(path, text, enc, np.array(starts), np.array(ends))
 
-    def write(self, target: Path, rate: float, offset: float):
+    def adjusted_times(self, rate: float, offset: float, duration: float | None = None):
+        starts, ends = self.starts * rate + offset, self.ends * rate + offset
+        limit = np.inf if duration is None else duration
+        last_tick = np.floor(np.nextafter(limit * self.precision, np.inf)) / self.precision
+        clipped_start = np.rint(np.clip(starts, 0, last_tick) * self.precision) / self.precision
+        clipped_end = np.rint(np.clip(ends, 0, last_tick) * self.precision) / self.precision
+        affected = (starts < 0) | (ends > limit) | (clipped_end <= clipped_start)
+        return clipped_start, clipped_end, affected
+
+    def source_paths(self):
+        return (self.path,)
+
+    def output_paths(self, target: Path):
+        return (target,)
+
+    def write(self, target: Path, rate: float, offset: float, *, duration: float | None = None):
         if target.resolve() == self.path.resolve():
             raise ValueError("The source subtitle cannot be overwritten.")
-        def convert(m):
-            a = seconds(m[1])*rate+offset
-            b = seconds(m[3])*rate+offset
-            return timestamp(a) + m[2] + timestamp(max(b, max(0,a)+.001))
-        target.write_text(STAMP.sub(convert, self.text), encoding="utf-8", newline="")
+        starts, ends, _ = self.adjusted_times(rate, offset, duration)
+        if not np.any(ends > starts):
+            raise ValueError("No adjusted subtitle cues overlap the video.")
+        parts = SRT_SEPARATOR.split(self.text)
+        output = []
+        cue = 0
+        for i in range(0, len(parts), 2):
+            block = parts[i]
+            if not block.strip():
+                output.append(block)
+            else:
+                start, end = starts[cue], ends[cue]
+                cue += 1
+                if end <= start:
+                    continue
+                header = SRT_HEADER.match(block)
+                output.append(block[:header.start(2)] + timestamp(start) + header[3]
+                              + timestamp(end) + block[header.end(4):])
+            if i + 1 < len(parts):
+                output.append(parts[i + 1])
+        target.write_text("".join(output), encoding="utf-8", newline="")
 
 @dataclass
 class Track:
@@ -151,7 +202,7 @@ def broad_search(x, sub, max_offset=180):
     lag_limit = int(max_offset/STEP)
     for rate in RATES:
         # Allow subtitle timeline slightly beyond audio; compare with valid overlap.
-        m = max(1, min(int(np.ceil(sub.ends[-1]*rate/STEP))+1, n+lag_limit))
+        m = max(1, min(int(np.ceil(sub.ends.max()*rate/STEP))+1, n+lag_limit))
         y = mask_for(sub,rate,m)
         y -= y.mean()
         corr = signal.correlate(x,y,mode="full",method="fft")
@@ -167,6 +218,8 @@ def broad_search(x, sub, max_offset=180):
 
 def fit_alignment(levels, sub, max_offset=180, cancel=None):
     x=normalize(levels)
+    if not x.size or np.ptp(x) <= 1e-6:
+        raise NoUsableAudio("No usable audio was found. Select another audio track and try again.")
     initial_score,base_rate,base_off=broad_search(x,sub,max_offset)
     n=len(x); blocks=[]
     p=np.r_[0.,np.cumsum(x)]

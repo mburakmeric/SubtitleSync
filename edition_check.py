@@ -1,11 +1,11 @@
 """Detect sustained jumps that a single subtitle correction cannot explain."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import product
 
 import numpy as np
 
-from engine import Cancelled, RATES, normalize
+from engine import Cancelled, RATES, Subtitle, normalize
 from scene_cut import local_matches
 
 
@@ -37,7 +37,10 @@ def detect_edition_mismatch(levels, alignment, max_offset=180, cancel=None):
     if max_offset > 60:
         searches.append((alignment.offset, 60))
     for rate, window, (center, radius) in product(rates, (30, 45, 60), searches):
-        scaled = replace(subtitle, starts=subtitle.starts * rate, ends=subtitle.ends * rate)
+        scaled = Subtitle(
+            subtitle.path, subtitle.text, subtitle.encoding,
+            subtitle.starts * rate, subtitle.ends * rate,
+        )
         matches = np.array(list(local_matches(
             x, scaled, radius, window=window, min_cues=4, center=center,
             min_contrast=1.8, min_margin=.35, cancel=cancel,

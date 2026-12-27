@@ -10,9 +10,11 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QProgressBar, QFrame, QGridLayout, QMessageBox, QTableWidget, QTableWidgetItem,
     QHeaderView, QAbstractItemView)
 from engine import (find_ffmpeg, probe_video, extract_levels, fit_alignment,
-                    Subtitle, Cancelled, timestamp)
+                    Cancelled, NoUsableAudio, timestamp)
 from edition_check import detect_edition_mismatch
+from subtitle_formats import EXTENSIONS, load_subtitle
 
+SUBTITLE_FILTER = "Subtitles (" + " ".join(f"*{ext}" for ext in EXTENSIONS) + ")"
 STYLE = """
 QMainWindow, QWidget { background: #12171f; color: #e7ecf4; font-family: 'Segoe UI'; font-size: 13px; }
 QFrame#panel { background: #19212c; border: 1px solid #303d4e; border-radius: 12px; }
@@ -38,7 +40,7 @@ QToolTip { background: #243449; color: #fff; padding: 5px; }
 class Worker(QThread):
     progress = Signal(float, str)
     completed = Signal(object, object)
-    failed = Signal(str)
+    failed = Signal(object)
     stopped = Signal()
     def __init__(self, video, subtitle, track, duration, ffmpeg):
         super().__init__()
@@ -47,7 +49,7 @@ class Worker(QThread):
     def run(self):
         try:
             video, subtitle, track, duration, ffmpeg = self.args
-            sub = Subtitle.load(subtitle)
+            sub = load_subtitle(subtitle)
             levels = extract_levels(video,track,duration,ffmpeg,self.progress.emit,self.cancel)
             self.progress.emit(.85,"Calculating subtitle timing…")
             result = fit_alignment(levels,sub,cancel=self.cancel)
@@ -57,7 +59,7 @@ class Worker(QThread):
             self.progress.emit(1.0,"Complete")
             self.completed.emit(result, mismatch)
         except Cancelled: self.stopped.emit()
-        except Exception as ex: self.failed.emit(str(ex))
+        except Exception as ex: self.failed.emit(ex)
 
 def label(txt, name=None):
     l=QLabel(txt)
@@ -82,15 +84,16 @@ class MainWindow(QMainWindow):
         root=QWidget(); self.setCentralWidget(root)
         layout=QVBoxLayout(root); layout.setContentsMargins(26,22,26,22); layout.setSpacing(15)
         layout.addWidget(label("Subtitle Sync","title"))
-        layout.addWidget(label("Sync SRT subtitles to the video’s audio.","muted"))
+        layout.addWidget(label("Sync subtitles to the video’s audio.","muted"))
         f,v=panel(); layout.addWidget(f)
         v.addWidget(label("Files","section"))
         grid=QGridLayout(); grid.setVerticalSpacing(9); grid.setHorizontalSpacing(10); v.addLayout(grid)
         self.video_edit=QLineEdit(); self.video_edit.setReadOnly(True); self.video_edit.setPlaceholderText("Choose a video or drop it here")
         self.video_btn=QPushButton("Choose video"); self.video_btn.clicked.connect(self.pick_video)
-        self.sub_edit=QLineEdit(); self.sub_edit.setReadOnly(True); self.sub_edit.setPlaceholderText("Choose an SRT file or drop it here")
-        self.sub_btn=QPushButton("Choose SRT"); self.sub_btn.clicked.connect(self.pick_sub)
+        self.sub_edit=QLineEdit(); self.sub_edit.setReadOnly(True); self.sub_edit.setPlaceholderText("Choose a subtitle file or drop it here")
+        self.sub_btn=QPushButton("Choose subtitle"); self.sub_btn.clicked.connect(self.pick_sub)
         self.track_combo=QComboBox(); self.track_combo.setPlaceholderText("Choose a video first")
+        self.track_combo.currentIndexChanged.connect(self.reset_result)
         grid.addWidget(label("Video"),0,0); grid.addWidget(self.video_edit,0,1); grid.addWidget(self.video_btn,0,2)
         grid.addWidget(label("Subtitle"),1,0); grid.addWidget(self.sub_edit,1,1); grid.addWidget(self.sub_btn,1,2)
         grid.addWidget(label("Audio track"),2,0); grid.addWidget(self.track_combo,2,1,1,2)
@@ -107,14 +110,18 @@ class MainWindow(QMainWindow):
         self.delay=label("—","metric"); self.drift=label("—","metric"); self.match=label("—","metric")
         for i,(title,value) in enumerate([("Initial offset",self.delay),("Drift per hour",self.drift),("Variation across sections",self.match)]):
             metrics.addWidget(label(title,"muted"),0,i); metrics.addWidget(value,1,i)
-        self.table=QTableWidget(0,3); self.table.setHorizontalHeaderLabels(["Subtitle","Original start","Adjusted start"])
+        self.table=QTableWidget(0,4); self.table.setHorizontalHeaderLabels(["Subtitle","Original start","Adjusted start","Export status"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setVisible(False); self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         v2.addWidget(self.table,1)
         self.quality=label("Adjusted timestamps appear here after analysis.","muted"); self.quality.setWordWrap(True); v2.addWidget(self.quality)
-        self.save_btn=QPushButton("Save synchronized SRT"); self.save_btn.setObjectName("primary"); self.save_btn.setEnabled(False); self.save_btn.clicked.connect(self.save); v2.addWidget(self.save_btn)
+        self.bounds_warning = label("", "muted")
+        self.bounds_warning.setWordWrap(True)
+        self.bounds_warning.hide()
+        v2.addWidget(self.bounds_warning)
+        self.save_btn=QPushButton("Save synchronized subtitles"); self.save_btn.setObjectName("primary"); self.save_btn.setEnabled(False); self.save_btn.clicked.connect(self.save); v2.addWidget(self.save_btn)
 
     def pick_video(self):
         path,_=QFileDialog.getOpenFileName(self,"Choose video",str(self.video.parent if self.video else Path.home()),"Video (*.mkv *.mp4 *.avi *.mov *.m4v *.ts *.m2ts *.webm);;All files (*)")
@@ -134,17 +141,18 @@ class MainWindow(QMainWindow):
         self.reset_result()
 
     def pick_sub(self):
-        path,_=QFileDialog.getOpenFileName(self,"Choose subtitle",str(self.video.parent if self.video else Path.home()),"SubRip (*.srt)")
+        path,_=QFileDialog.getOpenFileName(self,"Choose subtitle",str(self.video.parent if self.video else Path.home()),SUBTITLE_FILTER)
         if path: self.set_sub(path)
 
     def set_sub(self,path):
-        try: Subtitle.load(path)
+        try: subtitle = load_subtitle(path)
         except Exception as e: QMessageBox.warning(self,"Could not open subtitle",str(e)); return
-        self.subtitle=Path(path); self.sub_edit.setText(str(self.subtitle)); self.sub_edit.setToolTip(str(self.subtitle))
+        self.subtitle=subtitle.path; self.sub_edit.setText(str(self.subtitle)); self.sub_edit.setToolTip(str(self.subtitle))
         self.reset_result()
 
     def reset_result(self):
         self.result=None; self.mismatch=None; self.save_btn.setEnabled(False); self.table.setRowCount(0)
+        self.bounds_warning.hide()
         for l in (self.delay,self.drift,self.match): l.setText("—")
         self.quality.setText("Adjusted timestamps appear here after analysis.")
         self.progress.setValue(0); self.status.setText("Ready")
@@ -173,9 +181,11 @@ class MainWindow(QMainWindow):
 
     def stopped(self): self.busy(False); self.status.setText("Cancelled")
 
-    def error(self,msg):
-        self.busy(False); self.status.setText("Analysis failed")
-        QMessageBox.warning(self,"Sync error",msg)
+    def error(self, exc):
+        self.busy(False)
+        title = "No usable audio" if isinstance(exc, NoUsableAudio) else "Analysis failed"
+        self.status.setText(title)
+        QMessageBox.warning(self, title, str(exc))
 
     def done(self,r,mismatch):
         self.result=r; self.mismatch=mismatch; self.busy(False)
@@ -192,15 +202,41 @@ class MainWindow(QMainWindow):
                 f"{timestamp(mismatch.before)} and {timestamp(mismatch.after)}. "
                 "A single adjustment cannot align both sections."
             )
-        count=len(r.subtitle.starts); indices=sorted(set([0,count//4,count//2,3*count//4,count-1]))
+        starts, ends, affected = r.subtitle.adjusted_times(r.rate, r.offset, self.duration)
+        visible = ends > starts
+        count = len(starts)
+        indices = sorted({0, count//4, count//2, 3*count//4, count-1}
+                         | set(affected.nonzero()[0]))
         self.table.setRowCount(len(indices))
         for row,i in enumerate(indices):
-            t=r.subtitle.starts[i]
-            for col,val in enumerate([str(i+1),timestamp(t),timestamp(t*r.rate+r.offset)]): self.table.setItem(row,col,QTableWidgetItem(val))
-        self.save_btn.setEnabled(True)
+            adjusted = timestamp(starts[i]) if visible[i] else "—"
+            status = "Omitted" if not visible[i] else "Trimmed" if affected[i] else "—"
+            for col, value in enumerate((str(i+1), timestamp(r.subtitle.starts[i]), adjusted, status)):
+                self.table.setItem(row, col, QTableWidgetItem(value))
+        if affected.any():
+            self.bounds_warning.setText(
+                "Some cues fall outside the video. Review the export status in the table."
+                if visible.any() else "No adjusted subtitle cues overlap the video."
+            )
+            self.bounds_warning.show()
+        self.save_btn.setEnabled(bool(visible.any()))
 
     def save(self):
         if not self.result: return
+        starts, ends, affected = self.result.subtitle.adjusted_times(
+            self.result.rate, self.result.offset, self.duration,
+        )
+        visible = ends > starts
+        if not visible.any():
+            return
+        if affected.any() and QMessageBox.warning(
+            self, "Subtitle timing outside the video",
+            f"Export will trim {int((affected & visible).sum())} cues and "
+            f"omit {int((~visible).sum())} cues. Save the current result?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Save:
+            return
         if self.mismatch and QMessageBox.warning(
             self, "Possible cut mismatch",
             "Some sections may still be out of sync. Save the current result anyway?",
@@ -208,23 +244,29 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Cancel,
         ) != QMessageBox.StandardButton.Save:
             return
-        path = self.video.with_suffix(".srt")
+        subtitle = self.result.subtitle
+        path = self.video.with_suffix(subtitle.path.suffix.lower())
         try:
-            if path.resolve() in (self.result.subtitle.path.resolve(), self.video.resolve()):
+            targets = subtitle.output_paths(path)
+            sources = (*subtitle.source_paths(), self.video)
+            if any(target.resolve() == source.resolve() or
+                   (target.exists() and source.exists() and target.samefile(source))
+                   for target in targets for source in sources):
                 QMessageBox.warning(
                     self, "Source file is protected",
                     f"{path.name} is in use as a source file. To save, rename or move the source subtitle "
                     "and select it again.",
                 )
                 return
-            if path.exists() and QMessageBox.question(
-                self, "File already exists", f"Replace {path.name}?",
+            existing = ", ".join(target.name for target in targets if target.exists())
+            if existing and QMessageBox.question(
+                self, "File already exists", f"Replace {existing}?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             ) != QMessageBox.StandardButton.Yes:
                 return
-            self.result.subtitle.write(path,self.result.rate,self.result.offset)
-            self.status.setText("Saved to "+str(path))
+            subtitle.write(path,self.result.rate,self.result.offset,duration=self.duration)
+            self.status.setText("Saved to " + " and ".join(str(target) for target in targets))
         except Exception as e: QMessageBox.warning(self,"Could not save subtitle",str(e))
 
     def dragEnterEvent(self,event):
@@ -232,7 +274,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self,event):
         for url in event.mimeData().urls():
             p=Path(url.toLocalFile())
-            if p.suffix.lower()==".srt": self.set_sub(p)
+            if p.suffix.lower() in EXTENSIONS: self.set_sub(p)
             elif p.is_file(): self.set_video(p)
         event.acceptProposedAction()
 

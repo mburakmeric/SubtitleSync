@@ -1,14 +1,14 @@
 # Subtitle Sync v1.0.0
 
 A local Windows desktop application that automatically synchronizes a single
-out-of-sync SubRip (.srt) subtitle file against a video's audio.
+out-of-sync subtitle file against a video's audio.
 
 ## Features
-- Single video + single SRT input; no reference subtitle required
+- One video and one external subtitle input, with support for SRT, ASS, SSA, WebVTT, and VobSub
 - Audio track selection, including the center channel of common 5.1 mixes
 - Automatic offset and linear drift estimation, including common FPS conversions
 - Possible cut mismatch warning when a single correction cannot explain a sustained timing jump
-- Timestamp preview and separate UTF-8 SRT output
+- Timestamp preview and export in the input format
 - Entirely local processing; no video or subtitle is uploaded
 
 ## Installation
@@ -37,11 +37,19 @@ still required. The launcher source is Launcher.cs.
 
 ## Usage
 
-Select the video and a single SRT file, choose the original audio track,
-then click **Auto-sync**. Review the
-estimated offset and drift, then save the new SRT. The app saves beside the
-video using its filename with the `.srt` extension. If the source subtitle is
-already at that path, rename or move the source and select it again.
+Select a video and a subtitle file, choose the original audio track, then
+click **Auto-sync**. Review the estimated offset and drift before saving.
+The app saves beside the video using its filename and the original subtitle
+extension. If the source already occupies the output path, rename or move it
+and select it again.
+
+For VobSub, keep the matching `.idx` and `.sub` files together. Select either
+file. The app uses the default subtitle track for analysis and applies the
+same adjustment to all tracks, then saves both files beside the video.
+VobSub support covers MPEG-2 DVD subpictures with standard display commands.
+
+ASS and SSA cues with timed effects are omitted if they cross a video boundary.
+The preview flags these cues and asks for confirmation before export.
 
 **Possible cut mismatch** appears when the app finds evidence that the video and
 subtitle may come from different cuts. Review the indicated time range and

@@ -4,10 +4,46 @@ from pathlib import Path
 import numpy as np
 from benchmark_engine import SCENARIOS, make_case, make_cut_case
 from edition_check import detect_edition_mismatch
-from engine import Subtitle, fit_alignment, mask_for, timestamp, STAMP
+from engine import NoUsableAudio, Subtitle, fit_alignment, mask_for, timestamp, STAMP
 from scene_cut import SceneCut, fit_scene_cut
 
 class EngineTests(unittest.TestCase):
+    def test_flat_audio_cannot_produce_an_alignment(self):
+        levels, sub, _, _ = make_case(SCENARIOS[0], 2026)
+        for level in (-100, -45):
+            with self.subTest(level=level), self.assertRaises(NoUsableAudio):
+                fit_alignment(np.full_like(levels, level), sub)
+
+    def test_malformed_cue_is_reported_even_with_enough_valid_cues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.srt"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nOne\n\n"
+                "2\n00:00:03,000 --> 00:00:04,000\nTwo\n\n"
+                "3\n00:00:05,000 --> 00:00:06,000\nThree\n\n"
+                "9\n00:00:07,000 --> broken\nInvalid",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "at cue 9"):
+                Subtitle.load(source)
+
+    def test_export_trims_partial_cues_and_omits_cues_outside_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.srt"
+            output = Path(tmp) / "output.srt"
+            ranges = [(0, 1), (1, 3), (4, 5), (6, 8), (9, 10)]
+            source.write_text("\n\n".join(
+                f"{i}\n{timestamp(start)} --> {timestamp(end)}\nCue {i}"
+                for i, (start, end) in enumerate(ranges, 1)
+            ), encoding="utf-8")
+            sub = Subtitle.load(source)
+            sub.write(output, 1, -2, duration=5)
+            saved = Subtitle.load(output)
+            np.testing.assert_array_equal(saved.starts, [0, 2, 4])
+            np.testing.assert_array_equal(saved.ends, [1, 3, 5])
+            self.assertNotIn("Cue 1", saved.text)
+            self.assertNotIn("Cue 5", saved.text)
+
     def test_edition_warning_for_both_directions(self):
         case = make_cut_case(2026)
         levels, sub, _, _ = make_case(SCENARIOS[0], 2026)
