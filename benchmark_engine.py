@@ -93,11 +93,48 @@ def make_case(scenario, seed):
     return levels, sub, observed, truth
 
 
+@dataclass(frozen=True)
+class CutCase:
+    levels: np.ndarray
+    sub: Subtitle
+    observed: np.ndarray
+    truth: np.ndarray
+    before: np.ndarray
+    after: np.ndarray
+    splice: float
+    removed_duration: float
+
+
+def make_cut_case(seed):
+    levels, sub, observed, truth = make_case(Scenario("Tek sahne çıkarma", 12.35), seed)
+    # Snap both edges to RMS frames in gaps between cues near the middle.
+    gap_midpoints = (truth[:-1, 1] + truth[1:, 0]) / 2
+    first = round(gap_midpoints[131 + seed % 9] / FRAME_SECONDS)
+    last = round(gap_midpoints[139 + seed % 12] / FRAME_SECONDS)
+    splice = first * FRAME_SECONDS
+    end = last * FRAME_SECONDS
+    before = truth[:, 1] <= splice
+    after = truth[:, 0] >= end
+    truth[after] -= end - splice
+    return CutCase(
+        np.r_[levels[:first], levels[last:]], sub, observed, truth, before, after,
+        splice, end - splice,
+    )
+
+
+def predict(result, times):
+    transform = getattr(result, "transform_cues", None)
+    if transform is not None:
+        return transform(times)
+    return times * result.rate + result.offset
+
+
 def benchmark(scenario, repeats, align=fit_alignment):
     errors = []
     runtimes = []
     failures = 0
     missing_results = 0
+    cuts = 0
     for seed in SEEDS:
         levels, sub, observed, truth = make_case(scenario, seed)
         for repeat in range(repeats):
@@ -117,7 +154,8 @@ def benchmark(scenario, repeats, align=fit_alignment):
                     failures += 1
                     missing_results += 1
                     continue
-                error = np.abs(observed * result.rate + result.offset - truth)
+                cuts += hasattr(result, "cut_start")
+                error = np.abs(predict(result, observed) - truth)
                 errors.append(error)
                 failures += int(np.quantile(error, 0.95) > FAILURE_P95_SECONDS)
 
@@ -132,16 +170,54 @@ def benchmark(scenario, repeats, align=fit_alignment):
     else:
         accuracy_cells = "— | — | — | — | —"
     total = len(SEEDS)
+    cut_cell = f" | {cuts}" if align is not fit_alignment else ""
     return (
         f"| {scenario.name} | {accuracy_cells} | {failures}/{total} "
         f"(%{100 * failures / total:.0f}) | {missing_results} | "
-        f"{np.median(runtimes) * 1000:.2f} |"
+        f"{np.median(runtimes) * 1000:.2f}{cut_cell} |"
     )
+
+
+def benchmark_cuts(repeats, fit_scene_cut):
+    print("| Yöntem | Önce MAE / P95 (ms) | Sonra MAE / P95 (ms) | Başarısız | Kesme tespiti | Kesme konumu / süresi MAE (ms) | Medyan süre (ms) |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for name, align in (("RMS", fit_alignment), ("Parçalı RMS", fit_scene_cut)):
+        before_errors, after_errors, splice_errors, duration_errors, runtimes = [], [], [], [], []
+        failures = 0
+        for seed in SEEDS:
+            case = make_cut_case(seed)
+            for repeat in range(repeats):
+                started = perf_counter()
+                result = align(case.levels, case.sub)
+                runtimes.append(perf_counter() - started)
+                if repeat:
+                    continue
+                error = np.abs(predict(result, case.observed) - case.truth)
+                before_errors.append(error[case.before])
+                after_errors.append(error[case.after])
+                failures += np.quantile(error[case.before | case.after], .95) > FAILURE_P95_SECONDS
+                if hasattr(result, "cut_start"):
+                    splice_errors.append(abs(result.cut_start * result.rate + result.offset - case.splice))
+                    duration_errors.append(abs(-result.jump - case.removed_duration))
+
+        def error_cell(errors):
+            pooled = np.concatenate(errors)
+            return f"{pooled.mean() * 1000:.1f} / {np.quantile(pooled, .95) * 1000:.1f}"
+
+        cut_error = "—"
+        if splice_errors:
+            cut_error = f"{np.mean(splice_errors) * 1000:.1f} / {np.mean(duration_errors) * 1000:.1f}"
+        print(
+            f"| {name} | {error_cell(before_errors)} | {error_cell(after_errors)} | "
+            f"{failures}/{len(SEEDS)} | {len(splice_errors)}/{len(SEEDS)} | {cut_error} | "
+            f"{np.median(runtimes) * 1000:.2f} |"
+        )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=3, help="timed runs per seed")
+    parser.add_argument("--scene-cut", action="store_true", help="compare the experimental scene-cut alignment")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
@@ -153,6 +229,17 @@ def main():
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for scenario in SCENARIOS:
         print(benchmark(scenario, args.repeats))
+    if args.scene_cut:
+        from scene_cut import fit_scene_cut
+
+        fit_scene_cut(levels, sub)
+        print("\nKesintisiz senaryolarda parçalı RMS\n")
+        print("| Senaryo | Başlangıç MAE (ms) | Bitiş MAE (ms) | MAE (ms) | RMSE (ms) | P95 (ms) | Başarısız | Sonuç yok | Medyan süre (ms) | Kesme tespiti |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for scenario in SCENARIOS:
+            print(benchmark(scenario, args.repeats, fit_scene_cut))
+        print("\nTek sahne çıkarma\n")
+        benchmark_cuts(args.repeats, fit_scene_cut)
 
 
 if __name__ == "__main__":

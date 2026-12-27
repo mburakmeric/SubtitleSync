@@ -7,6 +7,7 @@ out-of-sync SubRip (.srt) subtitle file against a video's audio.
 - Single video + single SRT input; no reference subtitle required
 - Audio track selection, including the center channel of common 5.1 mixes
 - Automatic offset and linear drift estimation, including common FPS conversions
+- Possible cut mismatch warning when a single correction cannot explain a sustained timing jump
 - Timestamp preview and separate UTF-8 SRT output
 - Entirely local processing; no video or subtitle is uploaded
 
@@ -30,7 +31,9 @@ python app.py
 
 On Windows, double-click SubtitleSync.exe (the launcher) instead of running a batch file. The launcher uses the optional
 SUBTITLE_SYNC_ENV environment variable (a Conda environment directory),
-a default codex-dev Miniconda environment, or Python on PATH. Keep the EXE beside app.py; the Python dependencies are still required. The launcher source is Launcher.cs.
+a default codex-dev Miniconda environment, or Python on PATH. Keep the EXE in
+the project folder alongside the Python modules. The Python dependencies are
+still required. The launcher source is Launcher.cs.
 
 ## Usage
 
@@ -38,6 +41,10 @@ Select the video and a single SRT file, choose the original audio track,
 then click **Otomatik senkronla** (automatically synchronize). Review the
 estimated offset and drift and save a new SRT file. The original files
 are never overwritten. The GUI is in Turkish.
+
+**Olası kurgu farkı** appears when the app finds evidence that the video and
+subtitle may come from different cuts. Review the indicated time range and
+check that the subtitle matches your video edition before saving.
 
 ## Method
 

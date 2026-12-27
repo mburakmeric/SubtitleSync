@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHeaderView, QAbstractItemView)
 from engine import (find_ffmpeg, probe_video, extract_levels, fit_alignment,
                     Subtitle, Cancelled, timestamp)
+from edition_check import detect_edition_mismatch
 
 STYLE = """
 QMainWindow, QWidget { background: #12171f; color: #e7ecf4; font-family: 'Segoe UI'; font-size: 13px; }
@@ -36,7 +37,7 @@ QToolTip { background: #243449; color: #fff; padding: 5px; }
 
 class Worker(QThread):
     progress = Signal(float, str)
-    completed = Signal(object)
+    completed = Signal(object, object)
     failed = Signal(str)
     stopped = Signal()
     def __init__(self, video, subtitle, track, duration, ffmpeg):
@@ -50,9 +51,11 @@ class Worker(QThread):
             levels = extract_levels(video,track,duration,ffmpeg,self.progress.emit,self.cancel)
             self.progress.emit(.85,"Altyazı zamanlaması hesaplanıyor…")
             result = fit_alignment(levels,sub,cancel=self.cancel)
+            self.progress.emit(.95,"Kurgu farkı kontrol ediliyor…")
+            mismatch = detect_edition_mismatch(levels, result, cancel=self.cancel)
             if self.cancel.is_set(): raise Cancelled()
             self.progress.emit(1.0,"Tamamlandı")
-            self.completed.emit(result)
+            self.completed.emit(result, mismatch)
         except Cancelled: self.stopped.emit()
         except Exception as ex: self.failed.emit(str(ex))
 
@@ -74,7 +77,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(760,680)
         self.setAcceptDrops(True)
         self.video=None; self.subtitle=None; self.tracks=[]; self.duration=0
-        self.result=None; self.worker=None
+        self.result=None; self.worker=None; self.mismatch=None
         self.ffmpeg,self.ffprobe=find_ffmpeg()
         root=QWidget(); self.setCentralWidget(root)
         layout=QVBoxLayout(root); layout.setContentsMargins(26,22,26,22); layout.setSpacing(15)
@@ -141,7 +144,7 @@ class MainWindow(QMainWindow):
         self.reset_result()
 
     def reset_result(self):
-        self.result=None; self.save_btn.setEnabled(False); self.table.setRowCount(0)
+        self.result=None; self.mismatch=None; self.save_btn.setEnabled(False); self.table.setRowCount(0)
         for l in (self.delay,self.drift,self.match): l.setText("—")
         self.quality.setText("Analiz tamamlandığında zaman damgaları burada görünür.")
         self.progress.setValue(0); self.status.setText("Hazır")
@@ -174,13 +177,20 @@ class MainWindow(QMainWindow):
         self.busy(False); self.status.setText("Analiz başarısız")
         QMessageBox.warning(self,"Senkronizasyon hatası",msg)
 
-    def done(self,r):
-        self.result=r; self.busy(False)
+    def done(self,r,mismatch):
+        self.result=r; self.mismatch=mismatch; self.busy(False)
         self.delay.setText(f"{r.offset:+.2f} sn")
         self.drift.setText(f"{(r.rate-1)*3600:+.2f} sn")
         self.match.setText(f"{r.residual*1000:.0f} ms" if r.residual==r.residual else "—")
         reliable=len(r.blocks)>=3 and r.score>=.10 and r.residual==r.residual and r.residual<.8
         self.quality.setText(("Tutarlı eşleşme bulundu." if reliable else "Eşleşme zayıf; kaydetmeden önce sonucu oynatıcıda kontrol edin.") + f" · {len(r.blocks)} bölüm · eşleşme skoru: {r.score:.3f}")
+        if mismatch:
+            self.status.setText("Olası kurgu farkı")
+            self.quality.setText(
+                "Video ve altyazı farklı kurgulardan olabilir (ör. Theatrical Cut ve Director’s Cut). "
+                f"{timestamp(mismatch.before)}–{timestamp(mismatch.after)} civarında kayma yaklaşık "
+                f"{abs(mismatch.jump):.1f} sn değişiyor. Tek düzeltme iki tarafı da eşleyemez."
+            )
         count=len(r.subtitle.starts); indices=sorted(set([0,count//4,count//2,3*count//4,count-1]))
         self.table.setRowCount(len(indices))
         for row,i in enumerate(indices):
@@ -190,6 +200,13 @@ class MainWindow(QMainWindow):
 
     def save(self):
         if not self.result: return
+        if self.mismatch and QMessageBox.warning(
+            self, "Olası kurgu farkı",
+            "Bazı bölümlerde senkron hatası kalabilir. Mevcut düzeltme yine de kaydedilsin mi?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Save:
+            return
         default=self.video.parent/(self.video.stem+".synced.srt")
         path,_=QFileDialog.getSaveFileName(self,"Düzeltilmiş altyazıyı kaydet",str(default),"SubRip (*.srt)")
         if not path: return
