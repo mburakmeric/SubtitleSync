@@ -5,10 +5,9 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, ClassVar
+from typing import ClassVar
 
 import numpy as np
 from scipy import signal, ndimage, optimize
@@ -160,11 +159,17 @@ def probe_video(path, ffprobe):
     if not tracks: raise ValueError("The video has no audio tracks.")
     return duration, tracks
 
-def extract_levels(path, track, duration, ffmpeg, progress=lambda *_: None, cancel=None):
+def extract_levels(path, track, duration, ffmpeg, progress=lambda *_: None, cancel=None, *, segment=None):
     # Center channel isolates dialogue in conventional 5.1 mixes.
     filters = ("pan=mono|c0=FC," if track.channels >= 6 else "") + "highpass=f=220,lowpass=f=3500,aresample=8000"
-    cmd = [ffmpeg,"-nostdin","-v","error","-i",str(path),"-map",f"0:{track.index}","-vn",
-           "-af",filters,"-ac","1","-ar","8000","-f","s16le","pipe:1"]
+    cmd = [ffmpeg, "-nostdin", "-v", "error"]
+    if segment is not None:
+        start, duration = segment
+        cmd.extend(["-ss", f"{start:.3f}"])
+    cmd.extend(["-i", str(path), "-map", f"0:{track.index}", "-vn"])
+    if segment is not None:
+        cmd.extend(["-t", f"{duration:.3f}"])
+    cmd.extend(["-af", filters, "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
     levels = []
     try:

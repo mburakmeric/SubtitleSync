@@ -1,4 +1,4 @@
-# Subtitle Sync v1.0.0
+# Subtitle Sync v1.1.0
 
 A local Windows desktop application that automatically synchronizes a single
 out-of-sync subtitle file against a video's audio.
@@ -9,7 +9,8 @@ out-of-sync subtitle file against a video's audio.
 - Automatic offset and linear drift estimation, including common FPS conversions
 - Possible cut mismatch warning when a single correction cannot explain a sustained timing jump
 - Timestamp preview and export in the input format
-- Entirely local processing; no video or subtitle is uploaded
+- Optional Turkish subtitle search and download through OpenSubtitles.com
+- Local synchronization. Online search sends the video fingerprint and search terms
 
 ## Installation
 
@@ -29,8 +30,8 @@ Run the application with:
 python app.py
 ```
 
-On Windows, double-click SubtitleSync.exe (the launcher) instead of running a batch file. The launcher uses the optional
-SUBTITLE_SYNC_ENV environment variable (a Conda environment directory),
+On Windows, double-click `SubtitleSync.exe`. The launcher uses the optional
+`SUBTITLE_SYNC_ENV` environment variable (a Conda environment directory),
 a default codex-dev Miniconda environment, or Python on PATH. Keep the EXE in
 the project folder alongside the Python modules. The Python dependencies are
 still required. The launcher source is Launcher.cs.
@@ -38,10 +39,35 @@ still required. The launcher source is Launcher.cs.
 ## Usage
 
 Select a video and a subtitle file, choose the original audio track, then
-click **Auto-sync**. Review the estimated offset and drift before saving.
+choose **Quick Sync** or **Full Sync**. Review the estimated offset and drift
+before saving.
+
+- **Quick Sync** starts with five minutes of dense subtitle timings and two
+  one-minute checks near the start and end for videos at least 15 minutes long.
+  It uses full audio when the samples cannot confirm the timing.
+- **Full Sync** reads the entire audio track and checks for timing jumps
+  throughout the video.
+
 The app saves beside the video using its filename and the original subtitle
 extension. If the source already occupies the output path, rename or move it
 and select it again.
+
+### Download Turkish subtitles
+
+1. Create an API consumer and copy its key from the [OpenSubtitles.com consumers page](https://www.opensubtitles.com/en/consumers).
+2. Save the key in `open subtitles.txt` beside `SubtitleSync.exe` or the video.
+   Put the key on a line by itself or use `API key: your-key`. You can also set
+   `OPENSUBTITLES_API_KEY` before starting the app.
+3. Select a video and click **Find Turkish subtitles** to start the search.
+4. Edit the suggested title and click **Search** again if needed. A movie query can end in a
+   year and a series query can include an episode such as `S02E03`.
+5. Select a result and click **Download and select**. Exact video matches appear
+   first, followed by name matches ranked by release similarity. The SRT is saved
+   as `<video>.tr.srt` and selected for synchronization. If that name is taken,
+   the app saves to `<video>.tr.2.srt` or the next available name.
+
+OpenSubtitles applies a daily download quota. To use your account's allowance,
+set `OPENSUBTITLES_USERNAME` and `OPENSUBTITLES_PASSWORD` before starting the app.
 
 For VobSub, keep the matching `.idx` and `.sub` files together. Select either
 file. The app uses the default subtitle track for analysis and applies the
@@ -76,5 +102,6 @@ activity is sparse. Always preview uncertain matches.
 
 ## Version
 
-1.0.0 — initial release.
+1.1.0 includes Quick Sync, Full Sync, Turkish subtitle search, and support for
+ASS, SSA, WebVTT, and VobSub.
 

@@ -24,9 +24,19 @@
 ## Performance
 
 - [ ] Cache RMS audio features by video file and audio track so subsequent subtitle analyses can skip FFmpeg extraction. Invalidate the cache when the source file or extraction settings change.
-- [ ] Start with short audio samples from several points in the video. Use the sampled result when the offset and drift agree across sections. Fall back to full analysis when evidence is weak or suggests a cut. Before enabling this path, benchmark runtime, timing error, and missed cut warnings against full analysis.
+- [x] Read the densest five-minute subtitle section and two one-minute checks from other parts of the video. Fall back to full audio when the three samples cannot confirm the timing.
 
 On one 93-minute, 23.4 GiB film, FFmpeg extraction and RMS took 221.88 s, alignment took 0.09 s, cut detection took 0.51 s, and FFprobe took 0.04 s.
+
+Run `python benchmark_sampled.py` to compare Quick Sync and Full Sync. Quick Sync accepted
+79 of 90 synthetic continuous cases and fell back on all 10 single-cut cases.
+It accepted all 10 cases with compensating edits entirely between samples.
+On the first 15 minutes of Enough Said, it took 3.11 s with 71.1 ms P95
+against the reference SRT. Full analysis took 6.29 s with 34.1 ms P95.
+On the full 93-minute file, full analysis took 456.79 s with 47.1 ms P95.
+The corrected sample pass took 3.13 s with 54.8 ms P95 on a separate read
+with a warm disk cache. On the first 15 minutes of Graduation, window
+selection skipped sampling and went straight to full analysis.
 
 ## Current status
 

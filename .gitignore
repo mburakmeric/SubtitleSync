@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 venv/
 .env
+/open subtitles.txt
+/open subtitles.txt.txt
 *.srt
 *.mkv
 *.mp4
@@ -11,3 +13,4 @@ venv/
 *.zip
 build/
 dist/
+/tools/MKVToolNix/

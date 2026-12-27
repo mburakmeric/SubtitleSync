@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -8,10 +9,12 @@ from PySide6.QtCore import QLocale, Qt, QThread, Signal
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QFileDialog, QComboBox,
     QProgressBar, QFrame, QGridLayout, QMessageBox, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView)
+    QHeaderView, QAbstractItemView, QDialog, QListWidget, QListWidgetItem)
 from engine import (find_ffmpeg, probe_video, extract_levels, fit_alignment,
                     Cancelled, NoUsableAudio, timestamp)
 from edition_check import detect_edition_mismatch
+from opensubtitles_client import API_KEY_FILE, OpenSubtitles, read_api_key, suggested_query
+from sampled_alignment import sample_dense_media
 from subtitle_formats import EXTENSIONS, load_subtitle
 
 SUBTITLE_FILTER = "Subtitles (" + " ".join(f"*{ext}" for ext in EXTENSIONS) + ")"
@@ -39,25 +42,51 @@ QToolTip { background: #243449; color: #fff; padding: 5px; }
 
 class Worker(QThread):
     progress = Signal(float, str)
-    completed = Signal(object, object)
+    completed = Signal(object, object, bool)
     failed = Signal(object)
     stopped = Signal()
-    def __init__(self, video, subtitle, track, duration, ffmpeg):
+    def __init__(self, video, subtitle, track, duration, ffmpeg, full_analysis=False):
         super().__init__()
         self.args = (video, subtitle, track, duration, ffmpeg)
+        self.full_analysis = full_analysis
         self.cancel = threading.Event()
     def run(self):
         try:
             video, subtitle, track, duration, ffmpeg = self.args
             sub = load_subtitle(subtitle)
-            levels = extract_levels(video,track,duration,ffmpeg,self.progress.emit,self.cancel)
-            self.progress.emit(.85,"Calculating subtitle timing…")
-            result = fit_alignment(levels,sub,cancel=self.cancel)
-            self.progress.emit(.95,"Checking for a cut mismatch…")
-            mismatch = detect_edition_mismatch(levels, result, cancel=self.cancel)
+            sample_progress = 0.
+
+            def report_sample(value, message):
+                nonlocal sample_progress
+                sample_progress = max(sample_progress, value)
+                self.progress.emit(sample_progress, message)
+
+            result = None
+            if not self.full_analysis:
+                result = sample_dense_media(video, track, duration, ffmpeg, sub, report_sample, self.cancel)
+            if self.cancel.is_set():
+                raise Cancelled()
+            sampled = result is not None
+            mismatch = None
+            if not sampled:
+                def report_full(value, _):
+                    self.progress.emit(sample_progress + (.8 - sample_progress) * value / .8,
+                                       "Analyzing full audio…")
+
+                levels = extract_levels(video, track, duration, ffmpeg, report_full, self.cancel)
+                self.progress.emit(.85, "Calculating subtitle timing…")
+                result = fit_alignment(levels, sub, cancel=self.cancel)
+                self.progress.emit(.95, "Checking for a cut mismatch…")
+                mismatch = detect_edition_mismatch(levels, result, cancel=self.cancel)
             if self.cancel.is_set(): raise Cancelled()
-            self.progress.emit(1.0,"Complete")
-            self.completed.emit(result, mismatch)
+            if self.full_analysis:
+                message = "Complete · Full Sync"
+            elif sampled:
+                message = "Complete · Quick Sync"
+            else:
+                message = "Complete · Quick Sync used full audio"
+            self.progress.emit(1.0, message)
+            self.completed.emit(result, mismatch, sampled)
         except Cancelled: self.stopped.emit()
         except Exception as ex: self.failed.emit(ex)
 
@@ -71,6 +100,129 @@ def panel():
     v=QVBoxLayout(f); v.setContentsMargins(20,16,20,16); v.setSpacing(11)
     return f,v
 
+
+class OpenSubtitlesWorker(QThread):
+    def __init__(self, operation, *args):
+        super().__init__()
+        self.operation = operation
+        self.args = args
+        self.result = self.error = None
+
+    def run(self):
+        try:
+            self.result = self.operation(*self.args)
+        except Exception as exc:
+            self.error = exc
+
+
+class OpenSubtitlesDialog(QDialog):
+    def __init__(self, parent, video, client):
+        super().__init__(parent)
+        self.setWindowTitle("Find Turkish subtitles")
+        self.resize(690, 470)
+        self.video = video
+        self.client = client
+        self.worker = None
+        self.path = None
+        self.candidate = None
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(label("Movie title and year, or series title and episode"))
+        search_row = QHBoxLayout()
+        self.query = QLineEdit(suggested_query(video))
+        self.search_button = QPushButton("Search")
+        self.search_button.setAutoDefault(False)
+        self.search_button.clicked.connect(self.search)
+        self.query.returnPressed.connect(self.search)
+        search_row.addWidget(self.query, 1)
+        search_row.addWidget(self.search_button)
+        layout.addLayout(search_row)
+        self.matches = QListWidget()
+        self.matches.currentItemChanged.connect(self.update_buttons)
+        layout.addWidget(self.matches, 1)
+        self.info = label("Search OpenSubtitles.com for this video.", "muted")
+        self.info.setWordWrap(True)
+        layout.addWidget(self.info)
+        buttons = QHBoxLayout()
+        self.download_button = QPushButton("Download and select")
+        self.download_button.setAutoDefault(False)
+        self.download_button.setObjectName("primary")
+        self.download_button.clicked.connect(self.download)
+        self.close_button = QPushButton("Close")
+        self.close_button.setAutoDefault(False)
+        self.close_button.clicked.connect(self.reject)
+        buttons.addStretch()
+        buttons.addWidget(self.close_button)
+        buttons.addWidget(self.download_button)
+        layout.addLayout(buttons)
+        self.query.textChanged.connect(self.matches.clear)
+        self.query.setFocus()
+        self.update_buttons()
+
+    def update_buttons(self):
+        idle = self.worker is None
+        for widget in (self.query, self.search_button, self.matches, self.close_button):
+            widget.setEnabled(idle)
+        self.download_button.setEnabled(idle and self.matches.currentItem() is not None)
+
+    def run_operation(self, operation, args, finished, message):
+        self.info.setText(message)
+        self.worker = OpenSubtitlesWorker(operation, *args)
+        self.worker.finished.connect(finished)
+        self.update_buttons()
+        self.worker.start()
+
+    def search(self):
+        if self.worker is not None:
+            return
+        query = self.query.text().strip()
+        if not query:
+            self.info.setText("Enter a movie or series title.")
+            return
+        self.matches.clear()
+        self.run_operation(self.client.search, (self.video, query), self.search_finished,
+                           "Searching for Turkish subtitles…")
+
+    def finish_operation(self):
+        worker, self.worker = self.worker, None
+        self.update_buttons()
+        worker.deleteLater()
+        if worker.error is not None:
+            self.info.setText(str(worker.error))
+        return worker.result
+
+    def search_finished(self):
+        results = self.finish_operation()
+        if results is None:
+            return
+        if not results:
+            self.info.setText("No Turkish subtitles found. Try editing the title or year.")
+            return
+        for candidate in results:
+            match = "Exact video match" if candidate.exact else "Name match"
+            item = QListWidgetItem(f"{candidate.title}  ·  {match}\n{candidate.release}")
+            item.setData(Qt.ItemDataRole.UserRole, candidate)
+            self.matches.addItem(item)
+        self.matches.setCurrentRow(0)
+        self.info.setText("Select a result to download. Name matches may need timing adjustments.")
+
+    def download(self):
+        item = self.matches.currentItem()
+        if self.worker is not None or item is None:
+            return
+        self.candidate = item.data(Qt.ItemDataRole.UserRole)
+        self.run_operation(self.client.download, (self.video, self.candidate), self.download_finished,
+                           "Downloading Turkish subtitles…")
+
+    def download_finished(self):
+        self.path = self.finish_operation()
+        if self.path is not None:
+            self.accept()
+
+    def reject(self):
+        if self.worker is None:
+            super().reject()
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -80,6 +232,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.video=None; self.subtitle=None; self.tracks=[]; self.duration=0
         self.result=None; self.worker=None; self.mismatch=None
+        self.opensubtitles = None
         self.ffmpeg,self.ffprobe=find_ffmpeg()
         root=QWidget(); self.setCentralWidget(root)
         layout=QVBoxLayout(root); layout.setContentsMargins(26,22,26,22); layout.setSpacing(15)
@@ -92,16 +245,33 @@ class MainWindow(QMainWindow):
         self.video_btn=QPushButton("Choose video"); self.video_btn.clicked.connect(self.pick_video)
         self.sub_edit=QLineEdit(); self.sub_edit.setReadOnly(True); self.sub_edit.setPlaceholderText("Choose a subtitle file or drop it here")
         self.sub_btn=QPushButton("Choose subtitle"); self.sub_btn.clicked.connect(self.pick_sub)
+        self.find_sub_btn = QPushButton("Find Turkish subtitles")
+        self.find_sub_btn.clicked.connect(self.find_subtitle)
+        self.find_sub_btn.setEnabled(False)
         self.track_combo=QComboBox(); self.track_combo.setPlaceholderText("Choose a video first")
         self.track_combo.currentIndexChanged.connect(self.reset_result)
         grid.addWidget(label("Video"),0,0); grid.addWidget(self.video_edit,0,1); grid.addWidget(self.video_btn,0,2)
         grid.addWidget(label("Subtitle"),1,0); grid.addWidget(self.sub_edit,1,1); grid.addWidget(self.sub_btn,1,2)
         grid.addWidget(label("Audio track"),2,0); grid.addWidget(self.track_combo,2,1,1,2)
+        grid.addWidget(self.find_sub_btn, 3, 2)
         grid.setColumnStretch(1,1)
         self.video_info=label("","muted"); v.addWidget(self.video_info)
-        controls=QHBoxLayout(); self.start_btn=QPushButton("Auto-sync"); self.start_btn.setObjectName("primary"); self.start_btn.clicked.connect(self.start); self.start_btn.setEnabled(False)
-        self.cancel_btn=QPushButton("Cancel"); self.cancel_btn.setEnabled(False); self.cancel_btn.clicked.connect(self.cancel)
-        controls.addWidget(self.start_btn,1); controls.addWidget(self.cancel_btn); v.addLayout(controls)
+        controls = QHBoxLayout()
+        self.quick_sync_btn = QPushButton("Quick Sync")
+        self.quick_sync_btn.setObjectName("primary")
+        self.quick_sync_btn.setToolTip("Check sampled audio first and use full audio when needed.")
+        self.quick_sync_btn.clicked.connect(lambda: self.start(full_analysis=False))
+        self.full_sync_btn = QPushButton("Full Sync")
+        self.full_sync_btn.setToolTip("Analyze the entire audio track and check for timing jumps.")
+        self.full_sync_btn.clicked.connect(lambda: self.start(full_analysis=True))
+        for button in (self.quick_sync_btn, self.full_sync_btn):
+            button.setEnabled(False)
+            controls.addWidget(button, 1)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel)
+        controls.addWidget(self.cancel_btn)
+        v.addLayout(controls)
         self.progress=QProgressBar(); self.progress.setRange(0,100); self.progress.setValue(0); v.addWidget(self.progress)
         self.status=label("Ready","muted"); self.status.setWordWrap(True); v.addWidget(self.status)
         f2,v2=panel(); layout.addWidget(f2,1)
@@ -144,6 +314,37 @@ class MainWindow(QMainWindow):
         path,_=QFileDialog.getOpenFileName(self,"Choose subtitle",str(self.video.parent if self.video else Path.home()),SUBTITLE_FILTER)
         if path: self.set_sub(path)
 
+    def find_subtitle(self):
+        if self.video is None or (self.worker and self.worker.isRunning()):
+            return
+        app_dir = Path(__file__).resolve().parent
+        video_dir = self.video.resolve().parent
+        api_key = (read_api_key(app_dir) or read_api_key(video_dir)
+                   or os.getenv("OPENSUBTITLES_API_KEY", "").strip())
+        if not api_key:
+            self.status.setText(f"OpenSubtitles key not found. Put {API_KEY_FILE} beside the app or video.")
+            self.status.setToolTip(f"{app_dir / API_KEY_FILE}\n{video_dir / API_KEY_FILE}")
+            return
+        if self.status.toolTip():
+            self.status.setText("Ready")
+            self.status.setToolTip("")
+        if self.opensubtitles is None or self.opensubtitles.api_key != api_key:
+            self.opensubtitles = OpenSubtitles(
+                api_key,
+                os.getenv("OPENSUBTITLES_USERNAME", ""),
+                os.getenv("OPENSUBTITLES_PASSWORD", ""),
+            )
+        dialog = OpenSubtitlesDialog(self, self.video, self.opensubtitles)
+        dialog.search()
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        if accepted:
+            self.set_sub(dialog.path)
+            message = f"Downloaded {dialog.path.name}."
+            if not dialog.candidate.exact:
+                message += " Run Quick Sync if the timing needs adjustment."
+            self.status.setText(message)
+        dialog.deleteLater()
+
     def set_sub(self,path):
         try: subtitle = load_subtitle(path)
         except Exception as e: QMessageBox.warning(self,"Could not open subtitle",str(e)); return
@@ -156,16 +357,22 @@ class MainWindow(QMainWindow):
         for l in (self.delay,self.drift,self.match): l.setText("—")
         self.quality.setText("Adjusted timestamps appear here after analysis.")
         self.progress.setValue(0); self.status.setText("Ready")
-        self.start_btn.setEnabled(bool(self.video and self.subtitle))
+        self.status.setToolTip("")
+        for button in (self.quick_sync_btn, self.full_sync_btn):
+            button.setEnabled(bool(self.video and self.subtitle))
+        self.find_sub_btn.setEnabled(self.video is not None)
 
     def busy(self, state):
         for w in (self.video_btn,self.sub_btn,self.track_combo): w.setEnabled(not state)
-        self.start_btn.setEnabled(not state and bool(self.video and self.subtitle))
+        for button in (self.quick_sync_btn, self.full_sync_btn):
+            button.setEnabled(not state and bool(self.video and self.subtitle))
+        self.find_sub_btn.setEnabled(not state and self.video is not None)
         self.cancel_btn.setEnabled(state)
 
-    def start(self):
+    def start(self, *, full_analysis):
         self.reset_result(); self.busy(True)
-        self.worker=Worker(self.video,self.subtitle,self.tracks[self.track_combo.currentIndex()],self.duration,self.ffmpeg)
+        self.worker=Worker(self.video,self.subtitle,self.tracks[self.track_combo.currentIndex()],self.duration,self.ffmpeg,
+                           full_analysis=full_analysis)
         self.worker.progress.connect(self.on_progress)
         self.worker.completed.connect(self.done)
         self.worker.failed.connect(self.error)
@@ -187,13 +394,15 @@ class MainWindow(QMainWindow):
         self.status.setText(title)
         QMessageBox.warning(self, title, str(exc))
 
-    def done(self,r,mismatch):
+    def done(self,r,mismatch,sampled):
         self.result=r; self.mismatch=mismatch; self.busy(False)
         self.delay.setText(f"{r.offset:+.2f} s")
         self.drift.setText(f"{(r.rate-1)*3600:+.2f} s")
         self.match.setText(f"{r.residual*1000:.0f} ms" if r.residual==r.residual else "—")
         reliable=len(r.blocks)>=3 and r.score>=.10 and r.residual==r.residual and r.residual<.8
         self.quality.setText(("Found a consistent match." if reliable else "Weak match. Check the result in your video player before saving.") + f" · {len(r.blocks)} {'section' if len(r.blocks) == 1 else 'sections'} · Match score {r.score:.3f}")
+        if sampled:
+            self.quality.setText(self.quality.text() + " · Use Full Sync to check for timing jumps throughout the video.")
         if mismatch:
             self.status.setText("Possible cut mismatch")
             self.quality.setText(
@@ -272,6 +481,8 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self,event):
         if not (self.worker and self.worker.isRunning()) and event.mimeData().hasUrls(): event.acceptProposedAction()
     def dropEvent(self,event):
+        if self.worker and self.worker.isRunning():
+            return
         for url in event.mimeData().urls():
             p=Path(url.toLocalFile())
             if p.suffix.lower() in EXTENSIONS: self.set_sub(p)
